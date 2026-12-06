@@ -1,0 +1,15 @@
+{
+  "name": "ntent-by-claw-digital",
+  "version": "4.0.0",
+  "description": "NTENT by Claw Digital — 1:1 Order-Flow Intent & Consumer Guardrail Cockpit for Phoenix Eternal Perps",
+  "main": "server-v4.cjs",
+  "scripts": {
+    "start": "node server-v4.cjs"
+  },
+  "dependencies": {
+    "@solana/web3.js": "^1.95.3",
+    "bs58": "^6.0.0",
+    "ws": "^8.18.0"
+  },
+  "license": "MIT"
+}
