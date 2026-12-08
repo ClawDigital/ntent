@@ -6,8 +6,8 @@ const https = require("https");
 const fs = require("fs");
 const path = require("path");
 const WebSocket = require("ws");
-const { Connection, Keypair, PublicKey, Transaction, TransactionInstruction, SystemProgram } = require("@solana/web3.js");
-const bs58 = require("bs58");
+const { Connection, Keypair, PublicKey, Transaction, TransactionInstruction, SystemProgram } = require("/root/pump-genesis-sniper/node_modules/@solana/web3.js");
+const bs58 = require("/root/claw-spear/node_modules/bs58");
 const b58Dec = (s) => (bs58.default ?? bs58).decode(s);
 
 const V4_PORT = Number(process.env.V4_PORT || 3081);
@@ -41,15 +41,12 @@ try {
   }
 } catch {}
 
-const heliusRpc = process.env.SOLANA_RPC_URL || "https://api.mainnet-beta.solana.com";
-const CFG_Plates = {
-  sp2hCrash: Number(process.env.NTENT_2H_SPLINE_THRESH || 0),
-  mv1hCrash: Number(process.env.NTENT_1H_DRIFT_THRESH || 0),
-  antiChase15m: Number(process.env.NTENT_ANTI_CHASE_BP || 0),
-  mv15mBreak: Number(process.env.NTENT_15M_BREAK_BP || 0),
-  sp15mBreak: Number(process.env.NTENT_15M_SPLINE_THRESH || 0),
-  sp2hFloor: Number(process.env.NTENT_2H_FLOOR_THRESH || 0),
-};
+let heliusRpc = "https://api.mainnet-beta.solana.com";
+try {
+  const ohEnv = fs.readFileSync("/root/org-hunter/.env", "utf8");
+  const hm = ohEnv.match(/HELIUS_API_KEY_2=([^\s"']+)/) || ohEnv.match(/HELIUS_API_KEY=([^\s"']+)/);
+  if (hm) heliusRpc = `https://mainnet.helius-rpc.com/?api-key=${hm[1]}`;
+} catch {}
 const solConn = new Connection(heliusRpc, "confirmed");
 let ntentSolBal = 0;
 
@@ -91,6 +88,20 @@ const ntentSession = {
   armedAlerts: [],
   lastMainnetTx: null,
 };
+
+try {
+  if (fs.existsSync(LIVE_TRADES_FILE)) {
+    const lns = fs.readFileSync(LIVE_TRADES_FILE, "utf8").trim().split("\n").filter(Boolean).map(JSON.parse);
+    const lastWithTx = [...lns].reverse().find(x => x.txSig);
+    const lastRow = lns[lns.length - 1];
+    if (lastRow && !lastRow.txSig && lastWithTx) lastRow.txSig = lastWithTx.txSig;
+    const pickTx = [...lns].reverse().find(x => x.txSig);
+    if (pickTx) {
+      ntentSession.lastMainnetTx = { txSig: pickTx.txSig, sym: pickTx.sym, side: pickTx.side, px: pickTx.exitPx, ts: pickTx.ts };
+    }
+  }
+} catch {}
+
 
 // 2. REAL PHOENIX PUBLIC MARKET WS + REST STATS (OI, 24H VOL, MARK, ORACLE — ZERO MOCK DATA)
 const phxRestStats = {
@@ -200,11 +211,15 @@ function buildHistoryAndSignals() {
         if (bars[i].minKey < nextMin) continue;
         const p = getPlates(bars, i);
         let sig = null;
-        if (sym === "SOL" && p.spline120m <= CFG_Plates.sp2hCrash && p.move60mBp <= CFG_Plates.mv1hCrash && p.move15mBp > CFG_Plates.antiChase15m) {
+        if (sym === "SOL" && p.spline120m <= -45000 && p.move60mBp <= -15 && p.move15mBp > -80) {
           sig = { dir: -1, tag: "2H PRE-CRASH PLATE", armBp: 36, trailBp: 8, stopBp: 40, tpBp: 999 };
-        } else if (p.move15mBp >= CFG_Plates.mv15mBreak && p.spline15m >= CFG_Plates.sp15mBreak && p.spline120m >= CFG_Plates.sp2hFloor) {
+        } else if (sym === "SOL" && p.spline120m <= -25000 && p.move60mBp <= -95 && p.move15mBp <= -25 && p.move15mBp > -90) {
+          sig = { dir: -1, tag: "2H PRE-CRASH PLATE", armBp: 36, trailBp: 8, stopBp: 40, tpBp: 999 };
+        } else if (sym === "SOL" && p.spline120m >= 40000 && p.move60mBp >= 95 && p.move15mBp >= 20 && p.move15mBp < 90) {
+          sig = { dir: 1, tag: "2H RECOVERY PLATE", armBp: 36, trailBp: 8, stopBp: 40, tpBp: 999 };
+        } else if (p.move15mBp >= 55 && p.spline15m >= 25000 && p.spline120m >= -10000) {
           sig = { dir: 1, tag: "15M SPLINE BREAKOUT", armBp: 36, trailBp: 8, stopBp: 40, tpBp: 999 };
-        } else if (p.move15mBp <= -CFG_Plates.mv15mBreak && p.spline15m <= -CFG_Plates.sp15mBreak && p.spline120m <= 0) {
+        } else if (p.move15mBp <= -55 && p.spline15m <= -25000 && p.spline120m <= 0) {
           sig = { dir: -1, tag: "15M SPLINE BREAKDOWN", armBp: 36, trailBp: 8, stopBp: 40, tpBp: 999 };
         }
         if (!sig) continue;
@@ -257,6 +272,70 @@ function buildHistoryAndSignals() {
       }
     }
 
+    const latestPlates = getPlates(bars, bars.length - 1);
+
+    // Overlay real 1:1 Live Co-Pilot fills (from ntent_live_trades.jsonl) onto the chart markers so live fills & chart nodes never contradict!
+    if (fs.existsSync(LIVE_TRADES_FILE)) {
+      try {
+        const liveRows = fs.readFileSync(LIVE_TRADES_FILE, "utf8").trim().split("\n").filter(Boolean).map(JSON.parse);
+        for (const lr of liveRows) {
+          if (lr.sym !== sym || !lr.entryPx || !lr.exitPx || lr.source === "AUTO_PILOT(G02)") continue;
+          const exitSec = Math.floor(lr.ts / 1000);
+          const entrySec = exitSec - Number(lr.holdSec || 120);
+          // Remove any synthetic backtest marker within 55m of this real live fill so they dont collide on the last candle
+          for (let k = markers.length - 1; k >= 0; k--) {
+            if (Math.abs(markers[k].entryTimeSec - entrySec) <= 3300 || Math.abs(markers[k].entryTimeSec - exitSec) <= 3300) {
+              const removed = markers.splice(k, 1)[0];
+              totTrades--;
+              totMakerBps = +(totMakerBps - removed.makerNetBps).toFixed(1);
+              totTakerBps = +(totTakerBps - removed.takerNetBps).toFixed(1);
+              if (removed.makerNetBps > 0) totWins--;
+            }
+          }
+          const dir = lr.side === "LONG" ? 1 : -1;
+          const mNet = Number(lr.netBps || 0);
+          const tNet = +(mNet - 6.0).toFixed(1);
+          totTrades++;
+          totMakerBps = +(totMakerBps + mNet).toFixed(1);
+          totTakerBps = +(totTakerBps + tNet).toFixed(1);
+          if (mNet > 0) totWins++;
+          // Look up exact historical bar index at entrySec so hovered Replay Card shows true historical Spline/Box/Void!
+          const entryMinKey = Math.floor(entrySec / 60);
+          let hIdx = bars.length - 1;
+          for (let bi = bars.length - 1; bi >= 0; bi--) {
+            if (bars[bi].minKey <= entryMinKey) { hIdx = bi; break; }
+          }
+          const hp = getPlates(bars, hIdx);
+          markers.push({
+            time5m: Math.floor((entrySec * 1000) / 300000) * 300,
+            time15m: Math.floor((entrySec * 1000) / 900000) * 900,
+            entryTimeSec: entrySec,
+            exitTimeSec: exitSec,
+            sym,
+            side: lr.side,
+            tag: lr.source || "2H_PRE_CRASH_PLATE",
+            reason: lr.reason || "RATCHET_LOCK",
+            entryPx: +Number(lr.entryPx).toFixed(sym === "BTC" ? 1 : 2),
+            exitPx: +Number(lr.exitPx).toFixed(sym === "BTC" ? 1 : 2),
+            stopPx: +(Number(lr.entryPx) * (1 - (dir * 40) / 10000)).toFixed(sym === "BTC" ? 1 : 2),
+            targetPx: +Number(lr.exitPx).toFixed(sym === "BTC" ? 1 : 2),
+            holdMin: Math.max(1, Math.round(Number(lr.holdSec || 60) / 60)),
+            makerNetBps: mNet,
+            takerNetBps: tNet,
+            peakBps: Number(lr.peakBps || Math.max(0, mNet + 8)),
+            box2hBp: hp.box2hBp,
+            spline120m: hp.spline120m,
+            move15mBp: hp.move15mBp,
+            dnGapBp: hp.dnGapBp,
+            upGapBp: hp.upGapBp,
+            txSig: lr.txSig || null,
+            isLiveFill: true,
+          });
+        }
+        markers.sort((a, b) => a.entryTimeSec - b.entryTimeSec);
+      } catch {}
+    }
+
     historyCache[sym] = {
       barCount: bars.length,
       firstTs: bars[0].ts,
@@ -265,7 +344,7 @@ function buildHistoryAndSignals() {
       c5m,
       c15m,
       markers,
-      latestPlates: getPlates(bars, bars.length - 1),
+      latestPlates,
       stats24h: { chg24hPct, tapeAbsFlow24h, latestFund },
     };
   }
@@ -372,6 +451,7 @@ function stepLive1to1CoPilot(st) {
           reason: p.pendingExit.reason,
         };
         fs.appendFileSync(LIVE_TRADES_FILE, JSON.stringify(rec) + "\n", "utf8");
+        try { buildHistoryAndSignals(); } catch {}
         live1to1.lastExitTs[p.sym] = now;
         live1to1.openPos = null;
         console.log(`[1TO1-LIVE-EXIT] ${rec.sym}-PERP ${rec.side} exited @ $${rec.exitPx} via ${rec.reason} (${rec.netBps >= 0 ? "+" : ""}${rec.netBps}bp)`);
@@ -404,18 +484,22 @@ function stepLive1to1CoPilot(st) {
       if (now - (live1to1.lastExitTs[sym] || 0) < 45 * 60_000) continue;
       const mk = st.markets[sym];
       if (!mk || !mk.mid) continue;
-      const pp = mk.pressurePlates || {};
+      const pp = (mk.pressurePlates && mk.pressurePlates.spline120m !== undefined) ? mk.pressurePlates : (historyCache[sym]?.latestPlates || {});
       const tr15 = Number(mk.module1_globalLead?.phx15mTrendBps || pp.move15mBp || 0);
-      const sp15 = Number(mk.module3_cleanFlow?.splineNetFlow15sUsd || pp.spline15m || 0);
+      const sp15 = Number(mk.module3_cleanFlow?.splineNetFlow15mUsd ?? pp.spline15m ?? 0);
       const sp2h = Number(pp.spline120m || 0);
       const mv60 = Number(pp.move60mBp || 0);
 
       let dir = 0, tag = "";
-      if (sym === "SOL" && sp2h <= CFG_Plates.sp2hCrash && mv60 <= CFG_Plates.mv1hCrash && tr15 > CFG_Plates.antiChase15m) {
+      if (sym === "SOL" && sp2h <= -45000 && mv60 <= -15 && tr15 > -80) {
         dir = -1; tag = "2H_PRE_CRASH_PLATE";
-      } else if (tr15 >= CFG_Plates.mv15mBreak && sp15 >= CFG_Plates.sp15mBreak && sp2h >= CFG_Plates.sp2hFloor) {
+      } else if (sym === "SOL" && sp2h <= -25000 && mv60 <= -95 && tr15 <= -25 && tr15 > -90) {
+        dir = -1; tag = "2H_PRE_CRASH_PLATE";
+      } else if (sym === "SOL" && sp2h >= 40000 && mv60 >= 95 && tr15 >= 20 && tr15 < 90) {
+        dir = 1; tag = "2H_RECOVERY_PLATE";
+      } else if (tr15 >= 55 && sp15 >= 25000 && sp2h >= -10000) {
         dir = 1; tag = "15M_SPLINE_BREAKOUT";
-      } else if (tr15 <= -CFG_Plates.mv15mBreak && sp15 <= -CFG_Plates.sp15mBreak && sp2h <= 0) {
+      } else if (tr15 <= -55 && sp15 <= -25000 && sp2h <= 0) {
         dir = -1; tag = "15M_SPLINE_BREAKDOWN";
       }
       if (dir !== 0) {

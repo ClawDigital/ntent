@@ -1028,7 +1028,7 @@
       const pp = mk?.pressurePlates || {};
       const box2h = Number(pp.box2hBp || 180);
       const isCoiled = box2h <= 85;
-      const isHot = Boolean(mk?.leewayGate?.longUnlocked || mk?.leewayGate?.shortUnlocked || Boolean(pp.plateArmed));
+      const isHot = Boolean(mk?.leewayGate?.longUnlocked || mk?.leewayGate?.shortUnlocked || Number(pp.spline120m || 0) <= -45000);
 
       const freq = isCoiled ? 0.042 : (isHot ? 0.030 : 0.014);
       const baseAmp = (isHot ? 14 : (isCoiled ? 10 : 5.5)) * (0.65 + wirePulseEnergy * 0.7);
@@ -1118,13 +1118,24 @@
       layer.innerHTML = "";
       if (!historyData || !historyData[selectedSym]) return;
       const mks = historyData[selectedSym].markers || [];
+      const arr = chartTf === "15m" ? (historyData[selectedSym].c15m || []) : (historyData[selectedSym].c5m || []);
       const tsScale = tvChart.timeScale();
 
       for (const m of mks) {
-        const tCoord = tsScale.timeToCoordinate(chartTf === "15m" ? m.time15m : m.time5m);
+        const targetT = chartTf === "15m" ? m.time15m : m.time5m;
+        let tCoord = tsScale.timeToCoordinate(targetT);
+        // If live trade timestamp is slightly newer than static candle bar, snap to nearest existing candle bucket!
+        if (tCoord === null && arr.length) {
+          let bestBar = arr[arr.length - 1], bestDiff = Math.abs(bestBar.time - targetT);
+          for (let i = arr.length - 2; i >= Math.max(0, arr.length - 25); i--) {
+            const d = Math.abs(arr[i].time - targetT);
+            if (d < bestDiff) { bestDiff = d; bestBar = arr[i]; }
+          }
+          if (bestDiff <= 1800) tCoord = tsScale.timeToCoordinate(bestBar.time);
+        }
         const pCoord = candleSeries.priceToCoordinate(m.entryPx);
         if (tCoord === null || pCoord === null) continue;
-        if (tCoord < 8 || tCoord > chartEl.clientWidth - 65 || pCoord < 8 || pCoord > chartEl.clientHeight - 25) continue;
+        if (tCoord < 8 || tCoord > chartEl.clientWidth - 42 || pCoord < 8 || pCoord > chartEl.clientHeight - 25) continue;
 
         const dot = document.createElement("div");
         dot.className = "pp-node " + (m.side === "LONG" ? "long" : "short");
@@ -1344,6 +1355,11 @@
     }
 
     function renderHistoryTable(liveHistory = []) {
+      const curLiveLen = (liveHistory || []).length;
+      if (window.__lastLiveHistLen !== undefined && curLiveLen > window.__lastLiveHistLen) {
+        fetch("/api/v4/history").then(r => r.json()).then(h => { historyData = h; syncChartToSelectedMarket(); }).catch(() => {});
+      }
+      window.__lastLiveHistLen = curLiveLen;
       if (!historyData) return;
       const hrs = getTapeHoursStr();
       const liveRows = (liveHistory || [])
@@ -1360,7 +1376,7 @@
           reason: x.txSig ? `${x.reason} · <a href="https://solscan.io/tx/${x.txSig}" target="_blank" style="color:var(--signal-orange);text-decoration:underline;">Solscan TX ↗</a>` : x.reason,
           isLive: true,
         }));
-      const all = [...liveRows, ...(historyData.SOL?.markers || []), ...(historyData.BTC?.markers || [])]
+      const all = [...liveRows, ...(historyData.SOL?.markers || []).filter(m => !m.isLiveFill), ...(historyData.BTC?.markers || []).filter(m => !m.isLiveFill)]
         .sort((a, b) => b.entryTimeSec - a.entryTimeSec);
       const sum = historyData.summary || {};
       const spanEl = document.getElementById("chartTapeSpan");
